@@ -63,7 +63,12 @@ fn balls(sim: &Sim) -> Vec<Shape> {
 fn loose(sim: &Sim) -> Vec<Shape> {
     let chunks = sim.chunks.iter().map(|c| Shape { rot: 0.0, ..flake(c.x, c.y, c.r, 0.8, 1.0) });
     let flakes = sim.flakes.iter().map(|f| flake(f.x, f.y, f.r * 0.8, f.r * 0.7 + 0.4, (0.35 + 0.18 * f.r).min(0.92)));
-    chunks.chain(flakes).collect()
+    // A short streak along the flight reads as blown powder.
+    let spray = sim.spray.iter().map(|c| {
+        let (x, y) = (c.x - c.vx * 0.03, c.y - c.vy * 0.03);
+        Shape { a: [x, y], ra: c.r * 0.3, ..flake(c.x, c.y, c.r, c.r * 0.6 + 0.4, 0.55) }
+    });
+    chunks.chain(flakes).chain(spray).collect()
 }
 
 const HEADER: &str = "#version 300 es

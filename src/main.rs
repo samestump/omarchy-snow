@@ -1,10 +1,12 @@
 //! Snow on the wallpaper: a transparent layer above the background and below every window.
 
 mod render;
+mod settings;
 mod sim;
 
 use khronos_egl as egl;
 use render::Renderer;
+use settings::Settings;
 use sim::Sim;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
@@ -34,7 +36,7 @@ use smithay_client_toolkit::{
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use wayland_egl::WlEglSurface;
@@ -48,7 +50,15 @@ fn main() {
     let mut events = EventLoop::try_new().expect("event loop");
     WaylandSource::new(conn.clone(), queue).insert(events.handle()).expect("event loop");
 
+    let file = settings_file();
+    if !file.exists()
+        && let Err(e) = std::fs::write(&file, Settings::default().to_text())
+    {
+        eprintln!("cannot write {}: {e}", file.display());
+    }
     let mut app = App {
+        settings: load_settings(&file),
+        file,
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
@@ -68,6 +78,17 @@ fn main() {
         events.dispatch(wait, &mut app).expect("Wayland connection");
         app.draw_due();
     }
+}
+
+/// Outside the plugin folder: the shell restarts the plugin when anything in there changes.
+fn settings_file() -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()).map(PathBuf::from);
+    let home = || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".config");
+    config.unwrap_or_else(home).join("omarchy-snow.conf")
+}
+
+fn load_settings(file: &Path) -> Settings {
+    std::fs::read_to_string(file).map_or_else(|_| Settings::default(), |text| Settings::parse(&text))
 }
 
 /// Requests to Hyprland. Under another compositor there is only no wind from the mouse.
@@ -102,6 +123,11 @@ impl Hypr {
         parse_fullscreen(&self.ask("activewindow")?)
     }
 
+    fn over_window(&self, at: (f32, f32)) -> bool {
+        let replies = self.ask("clients").zip(self.ask("monitors"));
+        replies.is_some_and(|(clients, monitors)| parse_over_window(&clients, &monitors, at))
+    }
+
     fn buried(&self) -> bool {
         self.ask("layers").is_some_and(|r| parse_buried(&r))
     }
@@ -112,10 +138,28 @@ fn parse_pair(s: &str) -> Option<(f32, f32)> {
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
+fn field<'a>(window: &'a str, name: &str) -> Option<&'a str> {
+    window.lines().find_map(|l| l.strip_prefix('\t')?.strip_prefix(name))
+}
+
 fn parse_fullscreen(window: &str) -> Option<(f32, f32)> {
-    let field = |name| window.lines().find_map(|l| l.strip_prefix('\t')?.strip_prefix(name));
     // 2 is real fullscreen; 1 is maximized, which leaves gaps with snow in them.
-    (field("fullscreen: ")? == "2").then(|| parse_pair(field("at: ")?)).flatten()
+    (field(window, "fullscreen: ")? == "2").then(|| parse_pair(field(window, "at: ")?)).flatten()
+}
+
+fn parse_over_window(clients: &str, monitors: &str, (x, y): (f32, f32)) -> bool {
+    // A window's own `visible` is 1 on a hidden workspace too.
+    let shown = |workspace| {
+        monitors.split("\n\n").any(|m| {
+            ["active workspace: ", "special workspace: "].iter().any(|kind| field(m, kind) == Some(workspace))
+        })
+    };
+    clients.split("\n\n").filter(|w| field(w, "workspace: ").is_some_and(shown)).any(|w| {
+        let pair = |name| field(w, name).and_then(parse_pair);
+        pair("at: ")
+            .zip(pair("size: "))
+            .is_some_and(|((l, t), (w, h))| x >= l && x < l + w && y >= t && y < t + h)
+    })
 }
 
 /// The shell's click catcher, which it adds under a video wallpaper, lies above the snow.
@@ -211,6 +255,8 @@ impl Screen {
 }
 
 struct App {
+    settings: Settings,
+    file: PathBuf,
     registry: RegistryState,
     seats: SeatState,
     outputs: OutputState,
@@ -234,8 +280,11 @@ impl App {
         if now - self.checked > Duration::from_secs(1) {
             self.checked = now;
             self.check_visibility();
+            self.reload_settings();
         }
-        let cursor = self.hypr.cursor();
+        let Settings { mouse_wind, through_windows, .. } = self.settings;
+        let cursor = if mouse_wind { self.hypr.cursor() } else { None };
+        let cursor = cursor.filter(|at| through_windows || !self.hypr.over_window(*at));
         for i in 0..self.screens.len() {
             let origin = self.origin(&self.screens[i].output);
             let s = &mut self.screens[i];
@@ -260,13 +309,24 @@ impl App {
 
             let surface = s.layer.wl_surface();
             let solid = sim.solid_rects();
-            if !active && solid != s.solid {
+            // Not while a ball is in hand: the mouse must not lose the surface halfway.
+            if !sim.holding() && solid != s.solid {
                 set_input(&self.compositor, surface, &solid);
                 s.solid = solid;
             }
             surface.frame(&self.qh, FrameCallbackData(surface.clone()));
             self.gpu.draw(s, &canvas);
             s.canvas = Some(canvas);
+        }
+    }
+
+    fn reload_settings(&mut self) {
+        let settings = load_settings(&self.file);
+        if settings != self.settings {
+            self.settings = settings;
+            for canvas in self.screens.iter_mut().filter_map(|s| s.canvas.as_mut()) {
+                canvas.sim.apply(settings);
+            }
         }
     }
 
@@ -375,7 +435,8 @@ impl LayerShellHandler for App {
         s.layer.wl_surface().set_buffer_scale(s.scale);
         // A new size starts the snow over: the old drifts do not fit it.
         let seed = std::time::UNIX_EPOCH.elapsed().map_or(1, |t| t.subsec_nanos());
-        let sim = Sim::new(size.0 as f32, size.1 as f32, seed);
+        let mut sim = Sim::new(size.0 as f32, size.1 as f32, seed);
+        sim.apply(self.settings);
         if let Some(c) = &mut s.canvas {
             c.window.resize(w, h, 0, 0);
             c.sim = sim;
@@ -478,6 +539,12 @@ mod tests {
         assert_eq!(parse_fullscreen(&window(2)), Some((480.0, 1350.0)));
         assert_eq!(parse_fullscreen(&window(1)), None);
         assert_eq!(parse_fullscreen("Invalid"), None);
+        let client = |x, workspace| format!("Window 55e -> a:\n\tat: {x},20\n\tsize: 100,50\n\tworkspace: {workspace}\n\n");
+        let clients = client(10, "1 (1)") + &client(500, "2 (2)") + &client(900, "-98 (special:magic)");
+        let monitors = |special| format!("Monitor a (ID 0):\n\tactive workspace: 2 (2)\n\tspecial workspace: {special}\n\n");
+        let over = |x, special| parse_over_window(&clients, &monitors(special), (x, 40.0));
+        assert!(over(599.0, " ()") && !over(600.0, " ()") && !over(50.0, " ()"));
+        assert!(over(950.0, "-98 (special:magic)") && !over(950.0, " ()"));
         let layer = |name| format!("\t\tLayer 5618: xywh: 0 0 1440 960, a: 1, namespace: {name}, pid: 1\n");
         let (snow, clicks) = (layer("omarchy-snow"), layer("omarchy-background"));
         assert!(parse_buried(&format!("\tLayer level 1 (bottom):\n{snow}{clicks}")));
