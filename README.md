@@ -138,12 +138,24 @@ cargo test   # физика и разбор ответов Hyprland
 | Файл | Что внутри |
 |---|---|
 | `src/sim.rs` | вся физика, без Wayland и GL |
+| `src/air.rs` | ветер с вихрями вокруг сугробов и шаров |
 | `src/settings.rs` | настройки и их файл |
 | `src/render.rs` | рисование |
 | `src/main.rs` | слой Wayland, EGL, мышь, Hyprland |
 | `plugin/` | QML-сервис, запускающий программу вместе с shell |
 
 Подробнее об устройстве и принятых решениях: [CLAUDE.md](CLAUDE.md).
+
+## 🔬 Физика позёмки
+
+Модель позёмки сделана по формулам и идеям из научных статей. Спасибо их авторам:
+
+- J. W. Pomeroy, D. M. Gray (1990). [Saltation of snow](https://research-groups.usask.ca/hydrology/documents/pubs/papers/pomeroy_gray_1990.pdf). Отсюда формула, сколько снега несёт ветер.
+- L. Li, J. W. Pomeroy (1997). [Estimates of Threshold Wind Speeds for Snow Transport Using Meteorological Data](https://doi.org/10.1175/1520-0450(1997)036%3C0205:EOTWSF%3E2.0.CO;2). О том, при каком ветре снег срывается с места.
+- S. Tanji, M. Inatsu, T. Okaze (2021). [Development of a snowdrift model with the lattice Boltzmann method](https://doi.org/10.1186/s40645-021-00449-0) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Отсюда расчёт ветра с вихрями и условие, где снег оседает.
+- X. Zhou, T. Zhang (2023). [A review of computational fluid dynamics simulations of wind-induced snow drifting around obstacles](https://doi.org/10.1016/j.jweia.2023.105350). Обзор о заносах вокруг препятствий, полный текст платный.
+
+Это упрощённая модель для обоев: скорости и силы подобраны на глаз в пикселях, для расчётов она не годится.
 
 ## 📜 Лицензия
 

@@ -1,5 +1,6 @@
 //! Snow on the wallpaper: a transparent layer above the background and below every window.
 
+mod air;
 mod render;
 mod settings;
 mod sim;

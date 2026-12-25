@@ -13,3 +13,7 @@ wayland-egl = "0.32"
 lto = true
 strip = true
 panic = "abort"
+
+# The tests blow minutes of wind through the air lattice.
+[profile.test]
+opt-level = 3
