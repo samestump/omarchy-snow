@@ -21,8 +21,18 @@ const THROW_SPEED: f32 = 400.0;
 const WIND_SECS: f32 = 1.5;
 /// Side wind, px/s, at which the drifts lean over completely.
 const LEAN: f32 = 250.0;
-/// Side wind that starts to lift lying snow, and how much more doubles the effect.
+/// Wind at the surface that starts to lift loose snow, and packed snow.
 const LIFT: f32 = 100.0;
+const LIFT_PACKED: f32 = 180.0;
+/// How much snow the wind can carry (Pomeroy & Gray), and over how many px it picks that much up.
+const FLUX: f32 = 0.006;
+const FETCH: f32 = 80.0;
+/// Columns over which the snow in the air is averaged.
+const BIN: usize = 16;
+/// Gravity for blown grains, softer than for lumps: it makes hops about ten times as long as high.
+const GRAIN_GRAVITY: f32 = 500.0;
+/// The gust pattern repeats after this many px, so that its offset can wrap around.
+const GUSTS: f32 = 3600.0;
 /// How hard the wind pushes a flying ball: px/s² per px/s of wind for a radius of 1 px.
 const BALL_PUSH: f32 = 36.0;
 /// Side wind per pixel of radius that a ball lying on the snow withstands.
@@ -69,6 +79,27 @@ pub struct Chunk {
     area: f32,
 }
 
+/// The wind over one column of snow.
+struct Air {
+    /// Side wind out in the open, with gusts, faster up a slope and slower down it.
+    open: f32,
+    slope: f32,
+    /// Height below which a crest or a ball shelters this place.
+    shade: f32,
+}
+
+impl Air {
+    /// Side wind at a height above the bottom of the screen.
+    fn at(&self, height: f32) -> f32 {
+        self.open * (1.0 - 0.7 * ((self.shade - height) / 8.0).clamp(0.0, 1.0))
+    }
+}
+
+/// The most snow that wind `u` keeps moving over a surface that gives way at `hold`.
+fn capacity(u: f32, hold: f32) -> f32 {
+    if u.abs() > hold { FLUX * hold / u.abs() * (u * u - hold * hold) } else { 0.0 }
+}
+
 struct Held {
     id: u32,
     from: (f32, f32),
@@ -97,6 +128,8 @@ pub struct Sim {
     /// The side wind right now, and the value it is heading for.
     wind: f32,
     next_wind: f32,
+    /// How far the wind has carried its gusts.
+    blown: f32,
     /// Full height of every column as a share of the highest possible one.
     cap: Vec<f32>,
     held: Option<Held>,
@@ -120,6 +153,7 @@ impl Sim {
             spray: vec![],
             wind: 0.0,
             next_wind: 0.0,
+            blown: 0.0,
             cap: vec![],
             held: None,
             cursor: None,
@@ -339,7 +373,6 @@ impl Sim {
         let k = -(-dt / WIND_SECS).exp_m1();
         self.next_wind += (self.settings.wind - self.next_wind) * k;
         self.wind += (self.next_wind - self.wind) * k;
-        self.step_spray(dt);
         self.step_flakes(dt, cursor);
         if let Some(h) = &mut self.held {
             let v = |now: f32, last: f32| (now - last) / dt.max(0.001);
@@ -357,6 +390,8 @@ impl Sim {
             self.step_chunks(dt / n);
             self.settle(dt / n);
         }
+        // After the balls, so that none has moved into the grains by the time they are drawn.
+        self.step_spray(dt);
     }
 
     fn step_flakes(&mut self, dt: f32, cursor: Option<(f32, f32)>) {
@@ -660,42 +695,147 @@ impl Sim {
         }
     }
 
-    /// Strong wind tears snow off the drifts and carries it along, close to the ground.
-    fn step_spray(&mut self, dt: f32) {
-        let (wind, t) = (self.wind, self.t);
-        let mut i = 0;
-        while i < self.spray.len() {
-            let c = &mut self.spray[i];
-            let gust = 1.0 + 0.3 * (0.9 * t + c.x * 0.006).sin();
-            c.vx += (wind * 1.4 * gust - c.vx) * (4.0 * dt).min(1.0);
-            c.vy += (90.0 + 160.0 * (2.3 * t + c.x * 0.02).sin()) * dt;
-            c.x += c.vx * dt;
-            c.y += c.vy * dt;
-            let (x, y) = (c.x, c.y);
-            if x < 0.0 || x > self.w {
-                self.spray.swap_remove(i);
-            } else if y > self.h - self.drift[self.col(x)] {
-                let area = self.spray.swap_remove(i).area;
-                self.deposit(x, area);
-            } else {
-                i += 1;
+    /// The wind along the surface: it speeds up towards crests and leaves shelter behind them and around balls.
+    fn air(&self) -> Vec<Air> {
+        let (n, dir) = (self.drift.len(), self.wind.signum());
+        let mut air: Vec<Air> = (0..n)
+            .map(|i| {
+                let (lo, hi) = (i.saturating_sub(8), (i + 8).min(n - 1));
+                let slope = (self.drift[hi] - self.drift[lo]) / ((hi - lo) as f32 * COL);
+                let (x, t) = ((i as f32 * COL - self.blown) * TAU / GUSTS, self.t);
+                let gust = 0.15 * (5.0 * x + 0.5 * t).sin() + 0.1 * (13.0 * x - 0.8 * t).sin() + 0.07 * (31.0 * x + 1.3 * t).sin();
+                // Drifts have a profile of balance: a hollow below it slows the wind and fills up.
+                let excess = (self.drift[i] - self.full(i)) / (0.4 * self.max_drift()).max(1.0);
+                let open = self.wind * (1.0 + excess).clamp(0.3, 1.2) * (1.0 + gust) * (1.0 + 1.2 * slope * dir).clamp(0.5, 1.5);
+                Air { open, slope, shade: 0.0 }
+            })
+            .collect();
+        // Behind a crest the flow comes back down to the surface after five heights.
+        let mut crest = 0.0_f32;
+        for step in 0..n {
+            let i = if dir > 0.0 { step } else { n - 1 - step };
+            crest = (crest - COL / 5.0).max(self.drift[i]);
+            air[i].shade = crest;
+        }
+        // Around a ball the air also passes sideways, so its shelter is shorter: two heights, and hardly any in front.
+        for b in self.balls.iter().filter(|b| b.grounded || b.on.is_some()) {
+            for (i, a) in air.iter_mut().enumerate() {
+                let along = (i as f32 * COL - b.x) * dir;
+                let drop = (along.abs() - b.r).max(0.0) * if along > 0.0 { 0.5 } else { 4.0 };
+                a.shade = a.shade.max(self.h - b.y + b.r - drop);
             }
+        }
+        air
+    }
+
+    /// Surface wind that column `c` withstands: fresh snow gives way sooner.
+    fn hold(&self, c: usize) -> f32 {
+        LIFT_PACKED - (LIFT_PACKED - LIFT) * self.loose[c].clamp(0.0, 1.0)
+    }
+
+    /// Strong wind tears grains off the drifts. They hop along the surface and knock out others;
+    /// eddies keep the finest in the air, and in shelter they all come to rest.
+    fn step_spray(&mut self, dt: f32) {
+        self.blown = (self.blown + self.wind * dt).rem_euclid(GUSTS);
+        // Nothing in `air` speeds the wind up more than this.
+        if self.spray.is_empty() && self.wind.abs() * 2.5 < LIFT {
+            return;
+        }
+        let air = self.air();
+        let mut flux = vec![0.0; self.drift.len() / BIN + 1];
+        for g in &self.spray {
+            flux[self.col(g.x) / BIN] += g.area * g.vx.abs() / (BIN as f32 * COL);
         }
 
-        let strength = ((wind.abs() - LIFT) / LIFT).clamp(0.0, 3.0);
-        let n = strength * 0.15 * self.w * dt + self.rand(0.0, 1.0);
-        for _ in 0..n as usize {
-            let x = self.rand(0.0, self.w);
-            let c = self.col(x);
-            if self.drift[c] < 3.0 {
+        let mut i = 0;
+        while i < self.spray.len() {
+            let c = self.col(self.spray[i].x);
+            let g = &mut self.spray[i];
+            let height = self.h - g.y;
+            let above = (height - self.drift[c]).max(0.0);
+            // Friction: the wind grows with the logarithm of the height.
+            let friction = ((1.0 + above / 2.0).ln() / 21.0_f32.ln()).min(1.2);
+            let mut wind = air[c].at(height) * friction;
+            let eddy = (13.0 * (g.x - self.blown) * TAU / GUSTS + 1.1 * self.t).sin();
+            let mut rise = 0.25 * wind.abs() * eddy + air[c].slope * wind * (-above / 40.0).exp();
+            // Ideal flow around a cylinder lifts the grains over a ball: with the ground below, up is the only way.
+            // Behind the ball the flow has broken away.
+            for b in &self.balls {
+                let (dx, dy) = (g.x - b.x, -(g.y - b.y).abs().max(b.r * 0.5));
+                let near = b.r * b.r / (dx * dx + dy * dy).max(b.r * b.r);
+                if near > 0.1 && dx * self.wind < 0.0 {
+                    let push = air[c].open * friction * near * near / (b.r * b.r);
+                    wind -= push * (dx * dx - dy * dy);
+                    rise += push * 2.0 * dx * dy;
+                }
+            }
+            // The finer the grain, the closer it follows the air and the slower it sinks.
+            let lag = 0.25 * g.r;
+            let k = -(-dt / lag).exp_m1();
+            g.vx += (wind - g.vx) * k;
+            g.vy += (GRAIN_GRAVITY * lag - rise - g.vy) * k;
+            g.x += g.vx * dt;
+            g.y += g.vy * dt;
+            for b in &self.balls {
+                // At the foot of a ball grains stop in front of it, not under the snow it stands in.
+                let (dx, dy) = (g.x - b.x, g.y.min(self.h - self.drift[c] - 1.0) - b.y);
+                let dist = dx.hypot(dy).max(0.01);
+                if dist < b.r {
+                    let (nx, ny) = (dx / dist, dy / dist);
+                    if dy > 0.0 {
+                        g.x = b.x + (b.r * b.r - dy * dy).sqrt().copysign(dx);
+                    } else {
+                        (g.x, g.y) = (b.x + nx * b.r, b.y + ny * b.r);
+                    }
+                    let into = (g.vx * nx + g.vy * ny).min(0.0) * 1.3;
+                    (g.vx, g.vy) = (g.vx - into * nx, g.vy - into * ny);
+                }
+            }
+            let (x, y) = (g.x, g.y);
+            if x < 0.0 || x > self.w {
+                self.spray.swap_remove(i);
                 continue;
             }
-            // Where the wind wants less snow than there is, it digs deeper.
-            let area = self.scour(c, 0.3 + 0.1 * (self.drift[c] - self.full(c)).max(0.0));
-            let (up, r) = (self.rand(20.0, 90.0) * (1.0 + 0.4 * strength), self.rand(0.6, 1.5));
-            let y = self.h - self.drift[c] - 1.0;
-            self.spray.push(Chunk { x, y, vx: wind * 0.5, vy: -up, r, area });
+            let c = self.col(x);
+            if y > self.h - self.drift[c] {
+                let u = air[c].at(self.drift[c]);
+                // Impacts keep snow moving in a wind too weak to lift it.
+                let (now, most) = (flux[c / BIN], capacity(u, 0.8 * self.hold(c)));
+                if self.rand(0.0, 1.0) >= 0.9 * (most / now.max(0.001)).min(1.0) {
+                    let area = self.spray.swap_remove(i).area;
+                    self.deposit(x, area);
+                    continue;
+                }
+                let up = self.rand(0.15, 0.5) * u.abs();
+                let g = &mut self.spray[i];
+                (g.y, g.vx, g.vy) = (self.h - self.drift[c] - 1.0, g.vx * 0.7, -up);
+                if now < most && self.rand(0.0, 1.0) < 0.15 {
+                    self.lift(c, u * 0.6);
+                }
+            }
+            i += 1;
         }
+
+        for c in 0..self.drift.len() {
+            let u = air[c].at(self.drift[c]);
+            let lack = capacity(u, self.hold(c)) - flux[c / BIN];
+            // The mean area of a grain is 1.6.
+            if lack > 0.0 && self.rand(0.0, 1.0) < lack / FETCH * COL * dt / 1.6 {
+                self.lift(c, u);
+            }
+        }
+    }
+
+    /// Wind `u` takes one grain off column `c`.
+    fn lift(&mut self, c: usize, u: f32) {
+        let x = (c as f32 + self.rand(0.0, 1.0)) * COL;
+        let y = self.h - self.drift[c] - 1.0;
+        if self.drift[c] < 3.0 || self.balls.iter().any(|b| (b.x - x).hypot(b.y - y) < b.r) {
+            return;
+        }
+        let (r, up) = (self.rand(0.5, 1.5), self.rand(0.15, 0.5) * u.abs());
+        let area = self.scour(c, 1.5 * r * r);
+        self.spray.push(Chunk { x, y, vx: u * 0.3, vy: -up, r, area });
     }
 
     /// Take `area` of snow off around column `c`; returns how much there really was.
@@ -951,6 +1091,72 @@ mod tests {
         let mut s = windy(80.0);
         run(&mut s, 5.0);
         assert!(s.spray.is_empty() && !s.active());
+    }
+
+    /// A flat field of packed snow with nothing falling on it.
+    fn field(wind: f32) -> Sim {
+        let mut s = windy(wind);
+        s.settings.snowfall = 0.0;
+        // The middle of the screen is in balance at this height.
+        let share = 60.0 / s.max_drift();
+        s.cap.fill(share);
+        s.drift.fill(60.0);
+        s
+    }
+
+    #[test]
+    fn fresh_snow_blows_away_sooner_than_packed_snow() {
+        let blown = |loose, wind| {
+            let mut s = field(wind);
+            s.loose.fill(loose);
+            s.step(DT * 4.0, None);
+            s.spray.len()
+        };
+        assert_eq!(blown(0.0, 115.0), 0);
+        assert!(blown(5.0, 115.0) > 0);
+        assert!(blown(0.0, 300.0) > blown(0.0, 200.0));
+    }
+
+    #[test]
+    fn blown_snow_is_neither_made_nor_lost() {
+        let mut s = field(300.0);
+        for (i, d) in s.drift.iter_mut().enumerate() {
+            *d = if (100..200).contains(&i) { 40.0 } else { 0.0 };
+        }
+        let total = |s: &Sim| s.drift.iter().sum::<f32>() * COL + s.spray.iter().map(|g| g.area).sum::<f32>();
+        let before = total(&s);
+        run(&mut s, 1.5);
+        assert!(s.spray.len() > 20 && (total(&s) / before - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_hill_creeps_downwind() {
+        let mut s = field(260.0);
+        let hill = |i: usize| 60.0 * (-((i as f32 - 240.0) / 40.0).powi(2)).exp();
+        s.drift.iter_mut().enumerate().for_each(|(i, d)| *d += hill(i));
+        let before = s.drift.clone();
+        run(&mut s, 40.0);
+        let gain = |a: usize, b: usize| (a..b).map(|i| s.drift[i] - before[i]).sum::<f32>() / (b - a) as f32;
+        assert!(gain(190, 235) < -2.0 && gain(250, 300) > 2.0, "{} {}", gain(190, 235), gain(250, 300));
+    }
+
+    #[test]
+    fn blown_snow_goes_around_balls_and_gathers_behind_them() {
+        for wind in [260.0, -260.0] {
+            let mut s = field(wind);
+            put(&mut s, 40.0, 720.0, 868.0);
+            let (mut over, mut behind) = (0, 0);
+            for _ in 0..(12.0 / DT) as usize {
+                s.step(DT, None);
+                let b = &s.balls[0];
+                assert!(s.spray.iter().all(|g| (g.x - b.x).hypot(g.y - b.y) > b.r - 2.0));
+                let count = |lo: f32, hi: f32| s.spray.iter().filter(|g| (lo..hi).contains(&((g.x - b.x) * wind.signum()))).count();
+                over += count(-20.0, 20.0);
+                behind += count(60.0, 140.0);
+            }
+            let lee = s.drift[s.col(720.0 + 100.0 * wind.signum())];
+            assert!(over > 500 && behind > 500 && lee > 62.0, "{wind}: {over} {behind} {lee}");
+        }
     }
 
     #[test]
