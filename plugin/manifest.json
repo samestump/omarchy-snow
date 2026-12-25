@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "user.snow",
+  "name": "Snow",
+  "version": "1.0.0",
+  "author": "user",
+  "description": "Snow on the wallpaper, with drifts, snowballs and snowmen",
+  "kinds": ["service"],
+  "entryPoints": { "service": "Service.qml" }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "omarchy-snow"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+glow = "0.18"
+khronos-egl = { version = "6", features = ["static"] }
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "system"] }
+wayland-egl = "0.32"
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"
