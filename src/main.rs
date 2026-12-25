@@ -101,6 +101,10 @@ impl Hypr {
     fn fullscreen(&self) -> Option<(f32, f32)> {
         parse_fullscreen(&self.ask("activewindow")?)
     }
+
+    fn buried(&self) -> bool {
+        self.ask("layers").is_some_and(|r| parse_buried(&r))
+    }
 }
 
 fn parse_pair(s: &str) -> Option<(f32, f32)> {
@@ -112,6 +116,16 @@ fn parse_fullscreen(window: &str) -> Option<(f32, f32)> {
     let field = |name| window.lines().find_map(|l| l.strip_prefix('\t')?.strip_prefix(name));
     // 2 is real fullscreen; 1 is maximized, which leaves gaps with snow in them.
     (field("fullscreen: ")? == "2").then(|| parse_pair(field("at: ")?)).flatten()
+}
+
+/// The shell's click catcher, which it adds under a video wallpaper, lies above the snow.
+fn parse_buried(layers: &str) -> bool {
+    // Within a level the later layer is the upper one.
+    layers.split("Layer level ").any(|level| {
+        level
+            .rfind("namespace: omarchy-snow,")
+            .is_some_and(|at| level[at..].contains("namespace: omarchy-background,"))
+    })
 }
 
 struct Gpu {
@@ -256,17 +270,25 @@ impl App {
         }
     }
 
-    /// Nothing is drawn behind a lock screen or a fullscreen window.
+    /// Nothing is drawn behind a lock screen or a fullscreen window, and nothing may lie between snow and mouse.
     // shortcut: only the focused window counts as fullscreen, compare all clients if several monitors need it.
     fn check_visibility(&mut self) {
         let locked = self.hypr.locked();
         let full = self.hypr.fullscreen();
+        let buried = self.hypr.buried();
         for i in 0..self.screens.len() {
             let (x, y) = self.origin(&self.screens[i].output);
             let s = &mut self.screens[i];
             let (w, h) = (s.size.0 as f32, s.size.1 as f32);
             let covered = full.is_some_and(|(fx, fy)| fx >= x && fx < x + w && fy >= y && fy < y + h);
             s.paused = locked || covered;
+            if buried {
+                // Coming back to a level puts a layer on top of it.
+                for level in [Layer::Background, Layer::Bottom] {
+                    s.layer.set_layer(level);
+                    s.layer.commit();
+                }
+            }
         }
     }
 
@@ -456,5 +478,10 @@ mod tests {
         assert_eq!(parse_fullscreen(&window(2)), Some((480.0, 1350.0)));
         assert_eq!(parse_fullscreen(&window(1)), None);
         assert_eq!(parse_fullscreen("Invalid"), None);
+        let layer = |name| format!("\t\tLayer 5618: xywh: 0 0 1440 960, a: 1, namespace: {name}, pid: 1\n");
+        let (snow, clicks) = (layer("omarchy-snow"), layer("omarchy-background"));
+        assert!(parse_buried(&format!("\tLayer level 1 (bottom):\n{snow}{clicks}")));
+        assert!(!parse_buried(&format!("\tLayer level 1 (bottom):\n{clicks}{snow}")));
+        assert!(!parse_buried(&format!("\tLayer level 1 (bottom):\n{snow}\tLayer level 2 (top):\n{clicks}")));
     }
 }
