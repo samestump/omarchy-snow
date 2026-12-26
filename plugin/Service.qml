@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import qs.Commons
 
@@ -25,6 +26,11 @@ Item {
 
   ShellIpc {
     target: "user.snow"
+
+    // Opens the window with sliders.
+    function tune(): void {
+      Quickshell.execDetached(["qs", "-n", "-p", Qt.resolvedUrl("Tune.qml").toString().replace("file://", "")])
+    }
 
     // A fresh start has no drifts, balls or snowmen.
     function melt(): void {

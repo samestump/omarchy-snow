@@ -23,6 +23,30 @@ pub struct Settings {
     pub through_windows: bool,
     /// Flying snowballs sweep the flakes along.
     pub ball_wind: bool,
+    /// Blowing snow: how much of it the wind carries, 1 is the usual amount.
+    pub spray_amount: f32,
+    /// Surface wind that starts to lift fresh snow, px/s; packed snow needs 1.8 times as much.
+    pub spray_start: f32,
+    /// How high the heavy grains hop.
+    pub spray_hop: f32,
+    /// Strength of the eddies that carry fine snow up, as a share of the wind.
+    pub spray_lift: f32,
+    /// Height at which those eddies fade out, px.
+    pub spray_height: f32,
+    /// From 0, where every grain flies on its own, to 1, where they rise in common puffs.
+    pub spray_clumps: f32,
+    /// How uneven the wind is along the screen.
+    pub spray_gusts: f32,
+    /// How fast grains sink.
+    pub spray_fall: f32,
+    /// How well dust crosses the still air behind crests, as a share of the wind.
+    pub spray_sail: f32,
+    /// Opacity and size, px, of the haze around every grain.
+    pub spray_mist: f32,
+    pub spray_mist_size: f32,
+    /// Opacity of the grains themselves, and the seconds of flight their streaks show.
+    pub spray_grains: f32,
+    pub spray_streak: f32,
 }
 
 impl Default for Settings {
@@ -39,13 +63,26 @@ impl Default for Settings {
             mouse_wind: true,
             through_windows: true,
             ball_wind: true,
+            spray_amount: 1.0,
+            spray_start: 100.0,
+            spray_hop: 1.48,
+            spray_lift: 1.22,
+            spray_height: 82.3,
+            spray_clumps: 0.0324,
+            spray_gusts: 1.7,
+            spray_fall: 1.03,
+            spray_sail: 0.6,
+            spray_mist: 0.0552,
+            spray_mist_size: 30.0,
+            spray_grains: 0.173,
+            spray_streak: 0.00528,
         }
     }
 }
 
 impl Settings {
     /// Name, value, lowest and highest.
-    fn numbers(&mut self) -> [(&'static str, &mut f32, f32, f32); 7] {
+    fn numbers(&mut self) -> [(&'static str, &mut f32, f32, f32); 20] {
         [
             ("wind", &mut self.wind, -400.0, 400.0),
             ("snowfall", &mut self.snowfall, 0.0, 5.0),
@@ -54,6 +91,19 @@ impl Settings {
             ("fill_minutes", &mut self.fill_minutes, 0.1, 120.0),
             ("flow", &mut self.flow, 0.1, 4.0),
             ("pack", &mut self.pack, 2.0, 100.0),
+            ("spray_amount", &mut self.spray_amount, 0.0, 4.0),
+            ("spray_start", &mut self.spray_start, 20.0, 300.0),
+            ("spray_hop", &mut self.spray_hop, 0.0, 4.0),
+            ("spray_lift", &mut self.spray_lift, 0.0, 2.0),
+            ("spray_height", &mut self.spray_height, 5.0, 250.0),
+            ("spray_clumps", &mut self.spray_clumps, 0.0, 1.0),
+            ("spray_gusts", &mut self.spray_gusts, 0.0, 3.0),
+            ("spray_fall", &mut self.spray_fall, 0.2, 4.0),
+            ("spray_sail", &mut self.spray_sail, 0.0, 1.2),
+            ("spray_mist", &mut self.spray_mist, 0.0, 0.3),
+            ("spray_mist_size", &mut self.spray_mist_size, 2.0, 60.0),
+            ("spray_grains", &mut self.spray_grains, 0.0, 1.0),
+            ("spray_streak", &mut self.spray_streak, 0.0, 0.06),
         ]
     }
 

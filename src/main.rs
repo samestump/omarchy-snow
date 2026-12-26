@@ -45,6 +45,12 @@ use wayland_egl::WlEglSurface;
 const BTN_LEFT: u32 = 0x110;
 
 fn main() {
+    // For the tuning window, which learns names, values and ranges from here.
+    match std::env::args().nth(1).as_deref() {
+        Some("settings") => return print!("{}", load_settings(&settings_file()).to_text()),
+        Some("defaults") => return print!("{}", Settings::default().to_text()),
+        _ => {}
+    }
     let conn = Connection::connect_to_env().expect("no Wayland display");
     let (globals, queue) = registry_queue_init(&conn).expect("Wayland registry");
     let qh = queue.handle();
@@ -71,6 +77,7 @@ fn main() {
         gpu: Gpu::new(&conn),
         screens: vec![],
         checked: Instant::now(),
+        reloaded: Instant::now(),
         qh,
     };
     loop {
@@ -269,6 +276,7 @@ struct App {
     gpu: Gpu,
     screens: Vec<Screen>,
     checked: Instant,
+    reloaded: Instant,
     qh: QueueHandle<App>,
 }
 
@@ -281,6 +289,10 @@ impl App {
         if now - self.checked > Duration::from_secs(1) {
             self.checked = now;
             self.check_visibility();
+        }
+        // Often enough to follow a slider.
+        if now - self.reloaded > Duration::from_millis(200) {
+            self.reloaded = now;
             self.reload_settings();
         }
         let Settings { mouse_wind, through_windows, .. } = self.settings;

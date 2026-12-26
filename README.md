@@ -106,6 +106,7 @@ omarchy plugin enable user.snow  # включить обратно
 | `mouse_wind` | `true` | мышь поднимает ветер |
 | `through_windows` | `true` | в том числе когда курсор над окном |
 | `ball_wind` | `true` | летящий снежок увлекает снежинки |
+| `spray_*` | | вид позёмки: сколько снега, высота пыли, клубы, дымка. |
 
 ### Обновление
 
@@ -114,7 +115,7 @@ omarchy plugin enable user.snow  # включить обратно
 ```sh
 git pull
 ./install.sh
-omarchy-shell user.snow melt     # перезапустить уже с новой версией
+omarchy-restart-shell            # перезапустить уже с новой версией
 ```
 
 ### Удаление
@@ -155,6 +156,9 @@ cargo test   # физика и разбор ответов Hyprland
 - L. Li, J. W. Pomeroy (1997). [Estimates of Threshold Wind Speeds for Snow Transport Using Meteorological Data](https://doi.org/10.1175/1520-0450(1997)036%3C0205:EOTWSF%3E2.0.CO;2). О том, при каком ветре снег срывается с места.
 - S. Tanji, M. Inatsu, T. Okaze (2021). [Development of a snowdrift model with the lattice Boltzmann method](https://doi.org/10.1186/s40645-021-00449-0) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Отсюда расчёт ветра с вихрями и условие, где снег оседает.
 - X. Zhou, T. Zhang (2023). [A review of computational fluid dynamics simulations of wind-induced snow drifting around obstacles](https://doi.org/10.1016/j.jweia.2023.105350). Обзор о заносах вокруг препятствий, полный текст платный.
+- N. O. Aksamit, J. W. Pomeroy (2016). [Near-surface snow particle dynamics from particle tracking velocimetry and turbulence measurements during alpine blowing snow storms](https://doi.org/10.5194/tc-10-3043-2016). О том, что снег у земли сразу откликается на мелкие порывы и вихри.
+
+Взвесь над прыгающими зёрнами (слой прыжков в природе около 10 см) сделана по мотивам этих работ, а её высота и вид подобраны на глаз, ради красоты.
 
 Это упрощённая модель для обоев: скорости и силы подобраны на глаз в пикселях, для расчётов она не годится.
 
