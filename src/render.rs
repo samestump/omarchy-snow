@@ -35,7 +35,12 @@ fn flake(x: f32, y: f32, r: f32, soft: f32, alpha: f32) -> Shape {
 
 fn balls(sim: &Sim) -> Vec<Shape> {
     let snow = |b: &Ball| Shape { rot: b.rot.rem_euclid(std::f32::consts::TAU), ..flake(b.x, b.y, b.r, 0.7, 1.0) };
-    let mut out: Vec<Shape> = sim.balls.iter().map(snow).collect();
+    // The hat goes behind its ball, which leaves a crescent of it in sight.
+    let hat = |b: &Ball| {
+        let (y, r) = b.hat_circle();
+        Shape { rot: 0.0, ..flake(b.x, y, r, 0.7, 1.0) }
+    };
+    let mut out: Vec<Shape> = sim.balls.iter().flat_map(|b| [hat(b), snow(b)]).collect();
     for (body, head) in sim.snowmen() {
         let (x, y, r) = (body.x, body.y, body.r);
         for side in [-1.0, 1.0] {

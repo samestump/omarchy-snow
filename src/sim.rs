@@ -47,6 +47,8 @@ const BALL_PUSH: f32 = 36.0;
 const BALL_HOLD: f32 = 12.0;
 /// How fast a ball that lies still comes up with the snow around it, px/s. Falling snow is no faster, a drift buries it.
 const EMERGE: f32 = 0.3;
+/// Thickest hat of snow on a ball, as a share of its radius.
+const HAT: f32 = 0.2;
 /// How fast loose snow spreads, px²/s.
 const SPREAD: f32 = 2000.0;
 
@@ -75,6 +77,9 @@ pub struct Ball {
     vy: f32,
     pub r: f32,
     pub rot: f32,
+    /// Thickness of the snow that has settled on top, and `rot` when it began to.
+    hat: f32,
+    hat_rot: f32,
     /// The ball this one is stacked on, and its sideways offset there.
     on: Option<(u32, f32)>,
     grounded: bool,
@@ -85,6 +90,17 @@ impl Ball {
     /// How close to the centre the mouse takes hold.
     fn grip(&self) -> f32 {
         (self.r + 4.0).max(18.0)
+    }
+
+    /// Height of the centre and radius of the circle whose top shows above the ball as its hat.
+    pub fn hat_circle(&self) -> (f32, f32) {
+        let r = self.r * 0.93;
+        (self.y - self.r - self.hat + r, r)
+    }
+
+    /// The area between the ball and its hat's circle, near enough.
+    fn hat_area(&self) -> f32 {
+        self.hat * self.r * 1.5
     }
 }
 
@@ -186,7 +202,8 @@ impl Sim {
         // Lower drifts keep their shape; higher ones have to grow first.
         if self.max_drift() < before {
             let k = self.max_drift() / before;
-            self.drift.iter_mut().chain(&mut self.loose).for_each(|v| *v *= k);
+            let hats = self.balls.iter_mut().map(|b| &mut b.hat);
+            self.drift.iter_mut().chain(&mut self.loose).chain(hats).for_each(|v| *v *= k);
         }
         self.fill_air();
     }
@@ -291,6 +308,8 @@ impl Sim {
                 vy: 0.0,
                 r,
                 rot: 0.0,
+                hat: 0.0,
+                hat_rot: 0.0,
                 on: None,
                 grounded: true,
                 thrown: false,
@@ -343,17 +362,70 @@ impl Sim {
             // A plain click puts its handful back instead of leaving litter.
             if !stacked && b.r <= NEW_BALL && (held.x - held.from.0).hypot(held.y - held.from.1) < CLICK {
                 let b = self.balls.remove(i);
-                self.deposit(b.x, PI * b.r * b.r);
+                self.deposit(b.x, PI * b.r * b.r + b.hat_area());
             }
         }
     }
 
     /// Snow that fell during `secs`, whether or not anybody was drawing it.
     pub fn grow(&mut self, secs: f32) {
-        let k = -(-secs * self.settings.snowfall / (self.settings.fill_minutes * 60.0)).exp_m1();
+        let fallen = secs * self.settings.snowfall / (self.settings.fill_minutes * 60.0);
+        let k = -(-fallen).exp_m1();
         for i in 0..self.drift.len() {
             self.drift[i] += (self.full(i) - self.drift[i]).max(0.0) * k;
         }
+        // As thick a layer as falls on bare ground.
+        let layer = self.max_drift() * fallen;
+        for i in 0..self.balls.len() {
+            if self.keeps_hat(&self.balls[i]) {
+                let b = &mut self.balls[i];
+                b.hat = (b.hat + layer).min(b.r * HAT);
+            }
+        }
+    }
+
+    /// Snow stays on a ball that lies still, with nothing on top, in a wind too weak to lift it.
+    fn keeps_hat(&self, b: &Ball) -> bool {
+        let in_hand = b.on.is_none() && self.held.as_ref().is_some_and(|h| h.id == b.id);
+        (b.grounded || b.on.is_some())
+            && !in_hand
+            && (b.rot - b.hat_rot).abs() < 0.1
+            && self.wind.abs() < LIFT_PACKED
+            && self.rider(b.id).is_none()
+    }
+
+    /// Hats that have lost their hold crumble and fall.
+    fn drop_hats(&mut self) {
+        for i in 0..self.balls.len() {
+            if self.keeps_hat(&self.balls[i]) {
+                continue;
+            }
+            let b = &mut self.balls[i];
+            let (x, y, r, hat, area) = (b.x, b.y, b.r, b.hat, b.hat_area());
+            (b.hat, b.hat_rot) = (0.0, b.rot);
+            let n = (area / 6.0) as usize;
+            for _ in 0..n {
+                let (dx, up, size) = (self.rand(-0.75, 0.75), self.rand(0.0, hat), self.rand(0.8, 2.4));
+                let (vx, vy) = (self.rand(-20.0, 20.0), self.rand(-60.0, 40.0));
+                self.chunks.push(Chunk {
+                    x: x + dx * r,
+                    y: y - r * (1.0 - dx * dx).sqrt() - up * (1.0 - dx * dx),
+                    vx: dx * 60.0 + vx,
+                    vy,
+                    r: size,
+                    area: area / n as f32,
+                });
+            }
+        }
+    }
+
+    /// Whether a flake at this point has landed on a ball or on its hat.
+    fn on_ball(&self, x: f32, y: f32) -> bool {
+        let held = self.held.as_ref().map(|h| h.id);
+        self.balls.iter().filter(|b| (b.grounded || b.on.is_some()) && Some(b.id) != held).any(|b| {
+            let (hat_y, hat_r) = b.hat_circle();
+            (b.x - x).hypot(b.y - y) < b.r || (b.x - x).hypot(hat_y - y) < hat_r
+        })
     }
 
     /// The height a column grows to: in wind less on the side it comes from, more where it blows to.
@@ -391,6 +463,7 @@ impl Sim {
             self.step_chunks(dt / n);
             self.settle(dt / n);
         }
+        self.drop_hats();
         // After the balls, so that none has moved into the grains by the time they are drawn.
         self.step_spray(dt);
     }
@@ -435,7 +508,7 @@ impl Sim {
                 (self.flakes[i].x, self.flakes[i].y) = (x, y);
             }
             let (x, y) = (self.flakes[i].x, self.flakes[i].y);
-            if y > self.h - self.drift[self.col(x)] {
+            if y > self.h - self.drift[self.col(x)] || self.on_ball(x, y) {
                 let x = self.rand(0.0, self.w);
                 let f = &mut self.flakes[i];
                 (f.x, f.y, f.vx, f.vy) = (x, -5.0, 0.0, 0.0);
@@ -956,7 +1029,7 @@ mod tests {
     fn put(s: &mut Sim, r: f32, x: f32, y: f32) -> u32 {
         s.next_id += 1;
         let id = s.next_id;
-        s.balls.push(Ball { id, x, y, vx: 0.0, vy: 0.0, r, rot: 0.0, on: None, grounded: false, thrown: false });
+        s.balls.push(Ball { id, x, y, vx: 0.0, vy: 0.0, r, rot: 0.0, hat: 0.0, hat_rot: 0.0, on: None, grounded: false, thrown: false });
         id
     }
 
@@ -1211,6 +1284,40 @@ mod tests {
         assert!(s.balls[0].r > 15.0, "r = {}", s.balls[0].r);
         assert!(s.drift[s.col(500.0)] < before - 1.0);
         assert!(s.balls[0].grounded && !s.active());
+    }
+
+    #[test]
+    fn snow_settles_on_a_ball_and_falls_off_in_the_hand() {
+        let mut s = snowy();
+        let id = put(&mut s, 40.0, 700.0, 300.0);
+        run(&mut s, 3.0);
+        s.grow(600.0);
+        run(&mut s, 1.0);
+        let b = s.ball(id).unwrap();
+        let (x, y) = (b.x, b.y);
+        assert_eq!((b.hat, b.r), (40.0 * HAT, 40.0));
+        assert!(!s.active() && s.flakes.iter().all(|f| (f.x - x).hypot(f.y - y) > 39.0));
+        s.press(x, y);
+        s.step(DT, None);
+        assert!(s.ball(id).unwrap().hat == 0.0 && s.chunks.len() > 50);
+    }
+
+    #[test]
+    fn only_the_top_of_a_snowman_wears_a_hat_until_the_wind_takes_it() {
+        let mut s = snowy();
+        let ids = snowman(&mut s);
+        s.grow(600.0);
+        assert_eq!(ids.map(|id| s.ball(id).unwrap().hat > 0.0), [false, false, true]);
+        // A click does not shake it off.
+        let head = s.ball(ids[2]).unwrap();
+        let (x, y) = (head.x, head.y);
+        s.press(x, y);
+        run(&mut s, 0.2);
+        s.release();
+        assert!(s.ball(ids[2]).unwrap().hat > 0.0);
+        s.apply(Settings { wind: 300.0, ..Settings::default() });
+        run(&mut s, 8.0);
+        assert!(s.ball(ids[2]).unwrap().hat == 0.0);
     }
 
     #[test]
