@@ -4,6 +4,7 @@ mod air;
 mod render;
 mod settings;
 mod sim;
+mod weather;
 
 use khronos_egl as egl;
 use render::Renderer;
@@ -41,6 +42,7 @@ use std::{
     time::{Duration, Instant},
 };
 use wayland_egl::WlEglSurface;
+use weather::Weather;
 
 const BTN_LEFT: u32 = 0x110;
 
@@ -58,13 +60,13 @@ fn main() {
     WaylandSource::new(conn.clone(), queue).insert(events.handle()).expect("event loop");
 
     let file = settings_file();
-    if !file.exists()
-        && let Err(e) = std::fs::write(&file, Settings::default().to_text())
-    {
+    if let Err(e) = complete_settings(&file) {
         eprintln!("cannot write {}: {e}", file.display());
     }
+    let settings = load_settings(&file);
     let mut app = App {
-        settings: load_settings(&file),
+        settings,
+        weather: Weather::new(&settings, seed()),
         file,
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
@@ -93,6 +95,25 @@ fn settings_file() -> PathBuf {
     let config = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()).map(PathBuf::from);
     let home = || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".config");
     config.unwrap_or_else(home).join("omarchy-snow.conf")
+}
+
+fn seed() -> u32 {
+    std::time::UNIX_EPOCH.elapsed().map_or(1, |t| t.subsec_nanos())
+}
+
+/// Adds the settings the file lacks, all of them if there is no file, and leaves the rest of it alone.
+fn complete_settings(file: &Path) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    let missing = Settings::missing(&text);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let gap = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+    file.write_all((gap.to_owned() + &missing).as_bytes())
 }
 
 fn load_settings(file: &Path) -> Settings {
@@ -263,7 +284,9 @@ impl Screen {
 }
 
 struct App {
+    /// From the file, with the weather of the moment.
     settings: Settings,
+    weather: Weather,
     file: PathBuf,
     registry: RegistryState,
     seats: SeatState,
@@ -291,9 +314,10 @@ impl App {
             self.check_visibility();
         }
         // Often enough to follow a slider.
-        if now - self.reloaded > Duration::from_millis(200) {
+        let passed = now - self.reloaded;
+        if passed > Duration::from_millis(200) {
             self.reloaded = now;
-            self.reload_settings();
+            self.reload_settings(passed.as_secs_f32());
         }
         let Settings { mouse_wind, through_windows, .. } = self.settings;
         let cursor = if mouse_wind { self.hypr.cursor() } else { None };
@@ -333,8 +357,8 @@ impl App {
         }
     }
 
-    fn reload_settings(&mut self) {
-        let settings = load_settings(&self.file);
+    fn reload_settings(&mut self, passed: f32) {
+        let settings = self.weather.apply(load_settings(&self.file), passed);
         if settings != self.settings {
             self.settings = settings;
             for canvas in self.screens.iter_mut().filter_map(|s| s.canvas.as_mut()) {
@@ -447,8 +471,7 @@ impl LayerShellHandler for App {
         let (w, h) = s.pixels();
         s.layer.wl_surface().set_buffer_scale(s.scale);
         // A new size starts the snow over: the old drifts do not fit it.
-        let seed = std::time::UNIX_EPOCH.elapsed().map_or(1, |t| t.subsec_nanos());
-        let mut sim = Sim::new(size.0 as f32, size.1 as f32, seed);
+        let mut sim = Sim::new(size.0 as f32, size.1 as f32, seed());
         sim.apply(self.settings);
         if let Some(c) = &mut s.canvas {
             c.window.resize(w, h, 0, 0);

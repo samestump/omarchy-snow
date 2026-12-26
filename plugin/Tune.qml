@@ -15,7 +15,7 @@ ShellRoot {
     spray_lift: "Сила подъёма пыли", spray_height: "Высота пыли", spray_clumps: "Клубы (0: ровная дымка)",
     spray_gusts: "Неровность ветра", spray_fall: "Скорость оседания", spray_sail: "Перелёт через ложбины",
     spray_mist: "Дымка: плотность", spray_mist_size: "Дымка: размер", spray_grains: "Зёрна: яркость", spray_streak: "Зёрна: длина штриха",
-    wind: "Ветер", snowfall: "Сила снегопада", fall_speed: "Скорость снежинок", max_drift: "Высота сугробов",
+    wind: "Ветер", snowfall: "Сила снегопада", weather_minutes: "Минут между сменами погоды", fall_speed: "Скорость снежинок", max_drift: "Высота сугробов",
     fill_minutes: "Минут до сугробов", flow: "Текучесть снега", pack: "Скорость слёживания", drifts: "Сугробы",
     mouse_wind: "Ветер от мыши", through_windows: "Ветер мыши и над окнами", ball_wind: "Ветер от снежков"
   })

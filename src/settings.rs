@@ -6,6 +6,8 @@ pub struct Settings {
     pub wind: f32,
     /// How much snow is in the air, and with it how fast the drifts grow.
     pub snowfall: f32,
+    /// Minutes between changes of wind and snowfall, 0 leaves them alone.
+    pub weather_minutes: f32,
     pub fall_speed: f32,
     /// Snow piles up at the bottom.
     pub drifts: bool,
@@ -54,6 +56,7 @@ impl Default for Settings {
         Settings {
             wind: 0.0,
             snowfall: 1.0,
+            weather_minutes: 0.0,
             fall_speed: 1.0,
             drifts: true,
             max_drift: 0.15,
@@ -82,10 +85,11 @@ impl Default for Settings {
 
 impl Settings {
     /// Name, value, lowest and highest.
-    fn numbers(&mut self) -> [(&'static str, &mut f32, f32, f32); 20] {
+    fn numbers(&mut self) -> [(&'static str, &mut f32, f32, f32); 21] {
         [
             ("wind", &mut self.wind, -400.0, 400.0),
             ("snowfall", &mut self.snowfall, 0.0, 5.0),
+            ("weather_minutes", &mut self.weather_minutes, 0.0, 240.0),
             ("fall_speed", &mut self.fall_speed, 0.2, 5.0),
             ("max_drift", &mut self.max_drift, 0.02, 0.5),
             ("fill_minutes", &mut self.fill_minutes, 0.1, 120.0),
@@ -120,8 +124,7 @@ impl Settings {
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
         for line in text.lines() {
-            let Some((name, value)) = line.split('#').next().and_then(|l| l.split_once('=')) else { continue };
-            let (name, value) = (name.trim(), value.trim());
+            let Some((name, value)) = pair(line) else { continue };
             for (n, field, lo, hi) in s.numbers() {
                 if n == name && let Some(v) = value.parse().ok().filter(|v: &f32| v.is_finite()) {
                     *field = v.clamp(lo, hi);
@@ -136,11 +139,24 @@ impl Settings {
         s
     }
 
+    /// Lines with the defaults of all settings that `text` does not name.
+    pub fn missing(text: &str) -> String {
+        let named: Vec<&str> = text.lines().filter_map(|l| Some(pair(l)?.0)).collect();
+        let all = Self::default().to_text();
+        all.split_inclusive('\n').filter(|l| pair(l).is_some_and(|(name, _)| !named.contains(&name))).collect()
+    }
+
     pub fn to_text(mut self) -> String {
         let numbers = self.numbers().map(|(name, v, lo, hi)| format!("{name} = {v}  # {lo}..{hi}\n")).concat();
         let flags = self.flags().map(|(name, v)| format!("{name} = {v}  # true/false\n")).concat();
         numbers + &flags
     }
+}
+
+/// Name and value, without the comment.
+fn pair(line: &str) -> Option<(&str, &str)> {
+    let (name, value) = line.split('#').next()?.split_once('=')?;
+    Some((name.trim(), value.trim()))
 }
 
 #[cfg(test)]
@@ -152,6 +168,17 @@ mod tests {
         let s = Settings { wind: -120.5, max_drift: 0.3, drifts: false, ball_wind: false, ..Settings::default() };
         assert_eq!(Settings::parse(&s.to_text()), s);
         assert_eq!(Settings::parse(&Settings::default().to_text()), Settings::default());
+    }
+
+    #[test]
+    fn only_settings_the_file_does_not_name_are_missing() {
+        assert_eq!(Settings::missing(""), Settings::default().to_text());
+        assert_eq!(Settings::missing(&Settings::default().to_text()), "");
+        let old = "wind = -367\nflow = oops\n# snowfall = 3\n";
+        let missing = Settings::missing(old);
+        assert!(!missing.contains("wind = 0") && !missing.contains("flow"));
+        assert!(missing.contains("snowfall = 1 ") && missing.contains("weather_minutes = 0 "));
+        assert_eq!(Settings::parse(&(old.to_owned() + &missing)), Settings::parse(old));
     }
 
     #[test]
