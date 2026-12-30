@@ -115,11 +115,30 @@ pub struct Chunk {
     pub vy: f32,
     pub r: f32,
     area: f32,
+    /// What the mouse and flying balls have added to the air around a blown grain.
+    stir: (f32, f32),
 }
 
 /// The most snow that wind `u` keeps moving over a surface that gives way at `hold`.
 fn capacity(u: f32, hold: f32, amount: f32) -> f32 {
     if u.abs() > hold { amount * FLUX * hold / u.abs() * (u * u - hold * hold) } else { 0.0 }
+}
+
+/// What stirs the air: position, wind, reach, and how hard it parts the snow.
+type Stir = (f32, f32, f32, f32, f32, f32);
+
+/// How snow at `x`, `y` that the air has already stirred to `vx`, `vy` moves on.
+fn stirred(x: f32, y: f32, (mut vx, mut vy): (f32, f32), stirs: &[Stir], dt: f32) -> (f32, f32) {
+    for &(sx, sy, wx, wy, reach, part) in stirs {
+        let (dx, dy, speed) = (x - sx, y - sy, wx.hypot(wy));
+        let dist = dx.hypot(dy).max(1.0);
+        let near = (-dist * dist / (2.0 * reach * reach)).exp();
+        let k = near * (dt * 12.0).min(1.0) * (speed / 100.0).min(1.0);
+        vx += (wx + dx / dist * speed * part - vx) * k;
+        vy += (wy + dy / dist * speed * part - vy) * k;
+    }
+    let calm = (-1.3 * dt).exp();
+    (vx * calm, vy * calm)
 }
 
 struct Held {
@@ -418,6 +437,7 @@ impl Sim {
                     vy,
                     r: size,
                     area: area / n as f32,
+                    stir: (0.0, 0.0),
                 });
             }
         }
@@ -450,7 +470,8 @@ impl Sim {
         let k = -(-dt / WIND_SECS).exp_m1();
         self.next_wind += (self.settings.wind - self.next_wind) * k;
         self.wind += (self.next_wind - self.wind) * k;
-        self.step_flakes(dt, cursor);
+        let stirs = self.stirs(dt, cursor);
+        self.step_flakes(dt, &stirs);
         if let Some(h) = &mut self.held {
             let v = |now: f32, last: f32| (now - last) / dt.max(0.001);
             // The pointer stops dead at the screen edge, but the hand behind it does not.
@@ -469,11 +490,11 @@ impl Sim {
         }
         self.drop_hats();
         // After the balls, so that none has moved into the grains by the time they are drawn.
-        self.step_spray(dt);
+        self.step_spray(dt, &stirs);
     }
 
-    fn step_flakes(&mut self, dt: f32, cursor: Option<(f32, f32)>) {
-        // What stirs the air: position, wind, reach, and how hard it parts the snow.
+    /// The mouse and the flying balls stir the air.
+    fn stirs(&mut self, dt: f32, cursor: Option<(f32, f32)>) -> Vec<Stir> {
         let mut stirs = vec![];
         if let Some(((x, y), (px, py))) = cursor.zip(self.cursor) {
             let v = |d: f32| (d / dt.max(0.001)).clamp(-2500.0, 2500.0) * 0.35;
@@ -485,21 +506,15 @@ impl Sim {
         if self.settings.ball_wind {
             stirs.extend(flying.map(|b| (b.x, b.y, b.vx * 0.5, b.vy * 0.5, 25.0 + b.r * 1.5, 0.6)));
         }
+        stirs
+    }
+
+    fn step_flakes(&mut self, dt: f32, stirs: &[Stir]) {
         let (t, Settings { fall_speed, .. }) = (self.t, self.settings);
         for i in 0..self.flakes.len() {
             let [wind, rise] = self.wind_at(self.flakes[i].x, self.h - self.flakes[i].y);
             let f = &mut self.flakes[i];
-            for &(x, y, vx, vy, reach, part) in &stirs {
-                let (dx, dy, speed) = (f.x - x, f.y - y, vx.hypot(vy));
-                let dist = dx.hypot(dy).max(1.0);
-                let near = (-dist * dist / (2.0 * reach * reach)).exp();
-                let k = near * (dt * 12.0).min(1.0) * (speed / 100.0).min(1.0);
-                f.vx += (vx + dx / dist * speed * part - f.vx) * k;
-                f.vy += (vy + dy / dist * speed * part - f.vy) * k;
-            }
-            let calm = (-1.3 * dt).exp();
-            f.vx *= calm;
-            f.vy *= calm;
+            (f.vx, f.vy) = stirred(f.x, f.y, (f.vx, f.vy), stirs, dt);
             let gust = 16.0 * (0.13 * t).sin() + 12.0 * (0.37 * t + 1.0).sin() + 8.0 * (1.1 * t + f.x * 0.004).sin();
             let sway = 9.0 * (t * (0.8 + 0.1 * f.phase) + f.phase).sin();
             let light = 0.5 + 0.3 * f.r;
@@ -735,6 +750,7 @@ impl Sim {
                 vy: -speed * vy,
                 r: size,
                 area: depth * COL,
+                stir: (0.0, 0.0),
             });
         }
     }
@@ -756,6 +772,7 @@ impl Sim {
                 vy: dy * burst - b.vy.abs() * 0.12 - burst * 0.4,
                 r,
                 area: PI * b.r * b.r * r * r / total,
+                stir: (0.0, 0.0),
             });
         }
     }
@@ -846,7 +863,7 @@ impl Sim {
 
     /// Strong wind tears grains off the drifts. They hop along the surface and knock out others;
     /// eddies keep the finest in the air, and in shelter they all come to rest.
-    fn step_spray(&mut self, dt: f32) {
+    fn step_spray(&mut self, dt: f32, stirs: &[Stir]) {
         self.blown = (self.blown + self.wind * dt).rem_euclid(GUSTS);
         // Crests, gusts and balance together do not speed the wind up more than this.
         if self.spray.is_empty() && self.wind.abs() * 3.0 < self.settings.spray_start {
@@ -881,8 +898,9 @@ impl Sim {
             // The finer the grain, the closer it follows the air and the slower it sinks (Stokes).
             let lag = 0.2 * g.r * g.r;
             let k = -(-dt / lag).exp_m1();
-            g.vx += (wind - g.vx) * k;
-            g.vy += (GRAIN_GRAVITY * spray_fall * lag - rise - g.vy) * k;
+            g.stir = stirred(g.x, g.y, g.stir, stirs, dt);
+            g.vx += (wind + g.stir.0 - g.vx) * k;
+            g.vy += (GRAIN_GRAVITY * spray_fall * lag - rise + g.stir.1 - g.vy) * k;
             g.x += g.vx * dt;
             g.y += g.vy * dt;
             for b in self.balls.iter().filter(|_| !dust) {
@@ -942,7 +960,7 @@ impl Sim {
                 let share = 2.0 * self.rand(0.0, 0.98);
                 let height = self.drift[edge] + 1.0 + DENSE * if share < 1.0 { share } else { 1.0 / (2.0 - share) };
                 let (r, area) = self.grain();
-                self.spray.push(Chunk { x: edge as f32 * COL, y: self.h - height, vx: self.wind * 0.5, vy: 0.0, r, area });
+                self.spray.push(Chunk { x: edge as f32 * COL, y: self.h - height, vx: self.wind * 0.5, vy: 0.0, r, area, stir: (0.0, 0.0) });
             }
         }
     }
@@ -956,7 +974,7 @@ impl Sim {
         }
         let ((r, area), up) = (self.grain(), self.rand(0.1, 0.3) * self.settings.spray_hop * u.abs());
         let area = self.scour(c, area);
-        self.spray.push(Chunk { x, y, vx: u * 0.3, vy: -up, r, area });
+        self.spray.push(Chunk { x, y, vx: u * 0.3, vy: -up, r, area, stir: (0.0, 0.0) });
     }
 
     /// Take `area` of snow off around column `c`; returns how much there really was.
@@ -1600,6 +1618,23 @@ mod tests {
     }
 
     #[test]
+    fn a_flying_ball_stirs_blown_snow() {
+        // Against the wind, just above the snow.
+        let speed = |ball_wind| {
+            let mut s = field(300.0);
+            run(&mut s, 3.0);
+            s.settings.ball_wind = ball_wind;
+            put(&mut s, 20.0, 1000.0, 860.0);
+            (s.balls[0].vx, s.balls[0].vy, s.balls[0].thrown) = (-1500.0, -100.0, true);
+            run(&mut s, 0.2);
+            let near = Vec::from_iter(s.spray.iter().filter(|g| g.x > 700.0 && g.x < 1000.0).map(|g| g.vx));
+            near.iter().sum::<f32>() / near.len() as f32
+        };
+        let (stirred, still) = (speed(true), speed(false));
+        assert!(stirred < still - 30.0, "{stirred} {still}");
+    }
+
+    #[test]
     fn the_mouse_makes_wind() {
         let (mut still, mut windy) = (snowy(), snowy());
         for i in 0..30 {
@@ -1608,5 +1643,20 @@ mod tests {
         }
         let speed = |s: &Sim| s.flakes.iter().map(|f| f.vx).sum::<f32>();
         assert!(speed(&windy) > speed(&still) + 500.0);
+    }
+
+    #[test]
+    fn the_mouse_stirs_blown_snow() {
+        let mut still = field(300.0);
+        run(&mut still, 3.0);
+        let mut windy = field(300.0);
+        run(&mut windy, 3.0);
+        // Against the wind, just above the snow.
+        for i in 0..20 {
+            still.step(DT, Some((720.0, 880.0)));
+            windy.step(DT, Some((1100.0 - i as f32 * 40.0, 880.0)));
+        }
+        let speed = |s: &Sim| s.spray.iter().map(|g| g.vx).sum::<f32>() / s.spray.len() as f32;
+        assert!(speed(&windy) < speed(&still) - 30.0, "{} {}", speed(&windy), speed(&still));
     }
 }
